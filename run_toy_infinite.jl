@@ -99,7 +99,7 @@ end
 
 @everywhere graph=RVSDDP.InfiniteLinearGraph(1);
 
-@everywhere using CSV, DataFrames, JSON
+@everywhere using CSV, DataFrames
 
 # Rend au systeme la memoire du job qui vient de se terminer sur ce worker. Ses
 # modeles ne sont liberes (finaliseurs Gurobi compris) qu'au passage du
