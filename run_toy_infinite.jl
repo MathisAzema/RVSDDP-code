@@ -50,11 +50,32 @@ end
 @everywhere Pkg.activate(".")
 @everywhere using Random
 @everywhere using RVSDDP
-@everywhere using Gurobi
-@everywhere const GRB_ENV = Gurobi.Env()
 
-@everywhere Gurobi.GRBsetintparam(GRB_ENV, "Threads", 1)
-@everywhere optimizer=() -> Gurobi.Optimizer(GRB_ENV)
+# Solver : Gurobi if available (package installed and license valid),
+# otherwise HiGHS. The choice is made once, on the master process,
+# then imposed on all workers: a limited license could make some of them
+# fall back to HiGHS, and the experiment could silently mix two solvers.
+# This way, a worker that does not get Gurobi while the master did will fail.
+#
+# The two solvers may not reproduce exactly the same cuts in case of degeneracy.
+use_gurobi = try
+    using Gurobi
+    finalize(Gurobi.Env())   # echoue ici si la licence est indisponible
+    true
+catch e
+    @warn "Gurobi not available, falling back to HiGHS. Error: $e"
+    false
+end
+
+@everywhere const USE_GUROBI = $use_gurobi
+@everywhere if USE_GUROBI
+    using Gurobi
+else
+    using HiGHS
+end
+@everywhere const GRB_ENV = USE_GUROBI ? Gurobi.Env() : nothing
+@everywhere USE_GUROBI && Gurobi.GRBsetintparam(GRB_ENV, "Threads", 1)
+@everywhere optimizer = USE_GUROBI ? (() -> Gurobi.Optimizer(GRB_ENV)) : HiGHS.Optimizer
 
 # Probleme jouet de la section 6.1 de l'article, equation (20) : x dans [0, 250],
 # x0 = 150, apports {50, 100} equiprobables, quatre centrales thermiques, demande
@@ -102,7 +123,7 @@ end
 @everywhere using CSV, DataFrames
 
 # Rend au systeme la memoire du job qui vient de se terminer sur ce worker. Ses
-# modeles ne sont liberes (finaliseurs Gurobi compris) qu'au passage du
+# modeles ne sont liberes (finaliseurs du solveur compris) qu'au passage du
 # ramasse-miettes, qu'un worker inactif ne declenche jamais : sans cet appel, la
 # memoire d'un run de 10 h resterait occupee tant que le worker vit, par exemple
 # pendant qu'il attend la fin des autres. `malloc_trim` rend ensuite au systeme
