@@ -61,3 +61,9 @@ results_parallel_check/
 # --- artefacts de debug écrits en cas de sous-problème infaisable ---
 subproblem_*.mof.json
 model_infeasible_node_*.cuts.json
+
+# --- Résultats numériques : jamais versionnés ---
+# Ils sont régénérés par run_msppy.jl et run_toy_infinite.jl, puis mis en forme
+# par `results msppy.ipynb` et results_toy.ipynb (voir README.md).
+results_msppy*/
+results_toy*/

@@ -1,4 +1,4 @@
-# Experiences sur le probleme jouet de la section 6.1 (figures 3 a 5).
+# Experiences sur le probleme jouet de la section 6.1 (figures 2 a 4).
 #
 # Reproduire les resultats de l'article
 # -------------------------------------
@@ -12,7 +12,7 @@
 #     run_toy_infinite(1:10, 1, [100], [RVSDDP.random_shift, RVSDDP.no_shift], [0.99], [RVSDDP.refine_all])
 #
 #     # 2. Coupes actives apres chaque iteration : panneau de droite de la
-#     #    figure 5, et coupes que l'etape 3 rejoue. A faire avant l'etape 3.
+#     #    figure 4, et coupes que l'etape 3 rejoue. A faire avant l'etape 3.
 #     run_active_toy(1:10, 1, [100], [RVSDDP.random_shift, RVSDDP.no_shift], [0.99], [RVSDDP.refine_all], 1:100)
 #
 #     # 3. Evaluation hors echantillon (Protocole 1, N = 1000) toutes les trois
@@ -20,7 +20,7 @@
 #     run_evaluate(1:10, 1, [100], [RVSDDP.random_shift, RVSDDP.no_shift], [0.99], 1:3:100, [RVSDDP.refine_all], [1000])
 #
 #     # 4. Les figures sont ensuite tracees par `results_toy.ipynb` (la graine 1
-#     #    pour les figures 3 et 4, les dix graines pour la figure 5).
+#     #    pour les figures 2 et 3, les dix graines pour la figure 4).
 
 import Pkg
 # Pkg.instantiate()
@@ -56,22 +56,26 @@ end
 @everywhere Gurobi.GRBsetintparam(GRB_ENV, "Threads", 1)
 @everywhere optimizer=() -> Gurobi.Optimizer(GRB_ENV)
 
-# Probleme jouet de la section 6.1 de l'article, equation (18). Doit rester
-# identique au `subproblem_builder` de notebook_toy.ipynb et results_toy.ipynb,
-# qui rejouent les coupes ecrites ici.
+# Probleme jouet de la section 6.1 de l'article, equation (20) : x dans [0, 250],
+# x0 = 150, apports {50, 100} equiprobables, quatre centrales thermiques, demande
+# 80, defaillance a 50 (au plus 60), deversement a 1. Doit rester identique au
+# `subproblem_builder` de notebook_toy.ipynb et results_toy.ipynb, qui rejouent
+# les coupes ecrites ici.
 @everywhere function subproblem_builder(subproblem::Model, node::Int, discount_factor::Float64)
+    thermal_capacity = [10.0, 15.0, 10.0, 5.0]
+    thermal_cost = [1.0, 2.0, 5.0, 10.0]
     # State variables
-    @variable(subproblem, 0 <= volume <= 200, RVSDDP.State, initial_value = 50)
+    @variable(subproblem, 0 <= volume <= 250, RVSDDP.State, initial_value = 150)
     # Control variables
     @variables(subproblem, begin
-        thermal_generation >= 0
-        hydro_generation >= 0
-        hydro_spill >= 0
-        deficit >= 0
+        0 <= thermal_generation[j in 1:4] <= thermal_capacity[j]
+        0 <= hydro_generation <= 100
+        0 <= hydro_spill <= 250
+        0 <= deficit <= 60
     end)
     # Random variables
     @variable(subproblem, inflow)
-    Ω = [20.0, 90.0]
+    Ω = [50.0, 100.0]
     P = [1 / length(Ω) for _ in Ω]
     RVSDDP.parameterize(subproblem, Ω, P) do ω
         return JuMP.fix(inflow, ω)
@@ -82,13 +86,14 @@ end
         subproblem,
         begin
             volume.out == volume.in - hydro_generation - hydro_spill + inflow
-            hydro_generation <= 100
-            thermal_generation <= 30
-            deficit + hydro_generation + thermal_generation == 60
+            hydro_generation + sum(thermal_generation) + deficit == 80
         end
     )
     # Stage-objective
-    @stageobjective(subproblem, 50*hydro_spill + 50 * deficit+ 2*thermal_generation)
+    @stageobjective(
+        subproblem,
+        sum(thermal_cost[j] * thermal_generation[j] for j in 1:4) + hydro_spill + 50 * deficit,
+    )
     return subproblem
 end
 
@@ -127,7 +132,7 @@ end
     folder3 = "results_toy/$(RVSDDP.method_label(shift_function, refine_scheme))_parallel_$(parallel)/$(discount_factor)/seed_$(seed)_iter_$(iter_max)"
     mkpath(folder3)
 
-    RVSDDP.save_cuts(model, folder3)=
+    RVSDDP.save_cuts(model, folder3)
     RVSDDP.save_parallel_timings(model, folder3)
 
     delta_data = []
