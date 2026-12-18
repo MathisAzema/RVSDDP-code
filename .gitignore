@@ -67,3 +67,6 @@ model_infeasible_node_*.cuts.json
 # par `results msppy.ipynb` et results_toy.ipynb (voir README.md).
 results_msppy*/
 results_toy*/
+
+# --- Jupyter autosaves ---
+.ipynb_checkpoints/
