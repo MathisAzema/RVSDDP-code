@@ -430,8 +430,13 @@ function _add_cuts_time(
     )
 end
 
-# Copy the cuts of one in-memory model into another, dropping the shift from the
-# copy (`model_copy` starts them at their unshifted position).
+# Copy into `model_copy` the approximation `model_to_copy` had after `iteration`
+# iterations: the cuts generated up to then, each at the shift it carried at that
+# point of the run. This is the in-memory counterpart of `_add_cuts_iter`, and
+# follows the same rule: `cut.intercept` is the unshifted intercept, and a shift
+# stamped with a cut count beyond the number of cuts the node had then had not
+# happened yet. The lower-bound cut `cut_V[1]` is already in `model_copy`, and is
+# never shifted since its shift starts at 0.
 function add_cuts_to_model(
     model_copy::PolicyGraph,
     model_to_copy::PolicyGraph,
@@ -443,16 +448,21 @@ function add_cuts_to_model(
         vf = node.value_function
         index = node.index == 1 ? T : node.index - 1
         V = model_copy[index].bellman_function.global_theta
-        for cut in model_to_copy[node_index].value_function.cut_V[2:end]
-            if cut.iteration <= iteration
-                intercept = cut.intercept
-                coefficient = cut.coefficients
-                shift = cut.shift[end]
-                cV = @constraint(vf.model, vf.theta - sum(coefficient[i] * x for (i, x) in vf.states) >= intercept)
-                @constraint(vf.model_TV, vf.theta_TV - sum(coefficient[i] * x for (i, x) in vf.states_TV) >= intercept + shift[1])
-                cS = @constraint(model_copy[index].subproblem, V.theta - sum(coefficient[i] * x for (i, x) in V.states) >= intercept)
-                push!(vf.cut_V, AttachedCut(cut.iteration, cut.time, intercept, coefficient, [shift], cV, cS, cut.state))
+        cuts = model_to_copy[node_index].value_function.cut_V
+        # Number of cuts of the node after `iteration` iterations, lower bound
+        # included, as in `_add_cuts`.
+        limit = count(cut -> cut.iteration <= iteration, cuts)
+        for cut in cuts[2:end]
+            if cut.iteration > iteration
+                continue
             end
+            coefficient = cut.coefficients
+            shift = [s for s in cut.shift if s[2] <= limit]
+            rhs = cut.intercept - shift[end][1]
+            cV = @constraint(vf.model, vf.theta - sum(coefficient[i] * x for (i, x) in vf.states) >= rhs)
+            @constraint(vf.model_TV, vf.theta_TV - sum(coefficient[i] * x for (i, x) in vf.states_TV) >= cut.intercept)
+            cS = @constraint(model_copy[index].subproblem, V.theta - sum(coefficient[i] * x for (i, x) in V.states) >= rhs)
+            push!(vf.cut_V, AttachedCut(cut.iteration, cut.time, cut.intercept, coefficient, shift, cV, cS, cut.state))
         end
     end
     return

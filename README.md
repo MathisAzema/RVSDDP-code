@@ -13,6 +13,13 @@
     forward pass (scheme A), or `RVSDDP.refine_periodic` for the Shapiro-style
     refinement (scheme B)
 
+* **`notebook_toy_beta.ipynb`** and **`toy_exact.jl`**
+  Exact computations on the toy example: the optimal value function `V*`, by
+  policy iteration on a finite MDP, and the exact expected cost of the policy
+  that SDDP holds after `k` iterations, in place of a Monte Carlo estimate.
+  The notebook explains and checks the method; `toy_exact.jl` holds the code,
+  shared with `run_toy_infinite.jl`.
+
 * **`run_*.jl`**
   Scripts used to generate the numerical results for the paper. The header of
   each script lists the exact calls that reproduce the corresponding section.

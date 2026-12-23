@@ -21,6 +21,19 @@
 #
 #     # 4. Les figures sont ensuite tracees par `results_toy.ipynb` (la graine 1
 #     #    pour les figures 2 et 3, les dix graines pour la figure 4).
+#
+#     # 5. Cout exact J(x0) de la politique apres chaque iteration, sans
+#     #    simulation (`cost_exact.csv` ; calculs dans toy_exact.jl, methode et
+#     #    verifications dans notebook_toy_beta.ipynb). Ne demande que l'etape 1.
+#     #    Pour plusieurs beta :
+#     betas = [0.7, 0.8, 0.9, 0.95, 0.99, 0.995, 0.999, 0.9999]
+#     run_toy_infinite(1:10, 1, [100], [RVSDDP.random_shift, RVSDDP.no_shift], betas, [RVSDDP.refine_all])
+#     run_exact_cost(1:10, 1, [100], [RVSDDP.random_shift, RVSDDP.no_shift], betas, [RVSDDP.refine_all])
+#
+#     # 6. V* exacte, reference des couts de l'etape 5 : V*(x) pour x = 0, ..., 250
+#     #    dans `results_toy/v_star/v_star_<beta>.csv` (toy_exact.jl). Ne demande
+#     #    aucun entrainement.
+#     run_v_star(betas)
 
 import Pkg
 # Pkg.instantiate()
@@ -39,12 +52,13 @@ using Distributed
 # behaviour exactly (the batch is then simulated one trajectory at a time).
 ThreadsPerWorker = 1
 Nbworkers = 15
-if nworkers() >= Nbworkers+1
+# `nworkers()` vaut 1 quand aucun worker ne tourne (le master est compte) : on
+# repart donc d'une table rase, comme dans run_msppy.jl, pour avoir exactement
+# `Nbworkers` workers.
+if nprocs() > 1
     rmprocs(workers())
-    addprocs(Nbworkers; exeflags = "-t $(ThreadsPerWorker)")
-else
-    addprocs(Nbworkers - nworkers(); exeflags = "-t $(ThreadsPerWorker)")
 end
+addprocs(Nbworkers; exeflags = "-t $(ThreadsPerWorker)")
 
 @everywhere import Pkg
 @everywhere Pkg.activate(".")
@@ -118,9 +132,24 @@ end
     return subproblem
 end
 
-@everywhere graph=RVSDDP.InfiniteLinearGraph(1);
+@everywhere const period = 1
+@everywhere graph = RVSDDP.InfiniteLinearGraph(period);
+
+# Schema d'echantillonnage de l'entrainement : L(k) = period * k, comme dans
+# notebook_toy.ipynb.
+@everywhere rollout_sampler() = RVSDDP.InSampleMonteCarlo(rollout_limit = i -> period * i)
 
 @everywhere using CSV, DataFrames
+
+@everywhere const RESULTS_DIR = "results_toy"
+
+# Dossier des resultats d'un entrainement.
+@everywhere results_folder(seed, parallel, iter_max, shift_function, discount_factor, refine_scheme) = joinpath(
+    RESULTS_DIR,
+    "$(RVSDDP.method_label(shift_function, refine_scheme))_parallel_$(parallel)",
+    string(discount_factor),
+    "seed_$(seed)_iter_$(iter_max)",
+)
 
 # Rend au systeme la memoire du job qui vient de se terminer sur ce worker. Ses
 # modeles ne sont liberes (finaliseurs du solveur compris) qu'au passage du
@@ -148,9 +177,9 @@ end
     )
 
     Random.seed!(seed)
-    Cuts=RVSDDP.train(model; refine_scheme=refine_scheme, parallel=parallel, sampling_scheme=RVSDDP.InSampleMonteCarlo(rollout_limit = i -> i), iteration_limit = iter_max, infinite = true, shift_function=shift_function); 
+    Cuts=RVSDDP.train(model; refine_scheme=refine_scheme, parallel=parallel, sampling_scheme=rollout_sampler(), iteration_limit = iter_max, infinite = true, shift_function=shift_function);
 
-    folder3 = "results_toy/$(RVSDDP.method_label(shift_function, refine_scheme))_parallel_$(parallel)/$(discount_factor)/seed_$(seed)_iter_$(iter_max)"
+    folder3 = results_folder(seed, parallel, iter_max, shift_function, discount_factor, refine_scheme)
     mkpath(folder3)
 
     RVSDDP.save_cuts(model, folder3)
@@ -185,21 +214,6 @@ end
 end
 
 function run_toy_infinite(seed_list, parallel, iter_max_list, shift_function_list, discount_factor_list, refine_scheme_list)
-    for shift_function in shift_function_list
-        for refine_scheme in refine_scheme_list
-            folder1 = "results_toy/$(RVSDDP.method_label(shift_function, refine_scheme))_parallel_$(parallel)"
-            if !isdir(folder1)
-                mkdir(folder1)
-            end
-            for discount_factor in discount_factor_list
-                folder2 = "$(folder1)/$(discount_factor)"
-                if !isdir(folder2)
-                    mkdir(folder2)
-                end
-            end
-        end
-    end
-
     combos = [(seed, parallel, iter_max, shift_function, discount_factor, refine_scheme) for seed in seed_list for iter_max in iter_max_list for shift_function in shift_function_list for discount_factor in discount_factor_list for refine_scheme in refine_scheme_list]
 
     results = pmap(combos) do (seed, parallel, iter_max, shift_function, discount_factor, refine_scheme)
@@ -244,9 +258,7 @@ end
     oos_end_of_horizon = [simulations[k][TimeHorizon][:cost_end_of_horizon] for k in 1:N]
 
     folder_res = "$(folder)/oos"
-    if !isdir(folder_res)
-        mkdir(folder_res)
-    end
+    mkpath(folder_res)
 
     CSV.write("$(folder_res)/oos_horizon_$(iter_limit)_$(TimeHorizon)_$N.csv", DataFrame(iteration=1:N, oos_horizon=oos_horizon))
     CSV.write("$(folder_res)/oos_end_of_horizon_$(iter_limit)_$(TimeHorizon)_$N.csv", DataFrame(iteration=1:N, oos_end_of_horizon=oos_end_of_horizon))
@@ -256,7 +268,7 @@ end
 end
 
 function run_evaluate(seed_list, parallel, iter_max_list, shift_function_list, discount_factor_list, iter_list, refine_scheme_list, N_list; active_only = true)
-    combos = [("results_toy/$(RVSDDP.method_label(shift_function, refine_scheme))_parallel_$(parallel)/$(discount_factor)/seed_$(seed)_iter_$(iter_max)", iter_limit, N, discount_factor) for seed in seed_list for iter_max in iter_max_list for shift_function in shift_function_list for discount_factor in discount_factor_list for refine_scheme in refine_scheme_list for iter_limit in iter_list for N in N_list]
+    combos = [(results_folder(seed, parallel, iter_max, shift_function, discount_factor, refine_scheme), iter_limit, N, discount_factor) for seed in seed_list for iter_max in iter_max_list for shift_function in shift_function_list for discount_factor in discount_factor_list for refine_scheme in refine_scheme_list for iter_limit in iter_list for N in N_list]
 
     results = pmap(combos) do (folder, iter_limit, N, discount_factor)
         evaluate_job(folder, iter_limit, N, discount_factor; active_only = active_only)
@@ -286,7 +298,7 @@ end
         active_cuts = RVSDDP.all_active_cut_indices(model, 1e-4)
         indices_by_limit[iter_limit] = active_cuts
 
-        for t in 1:1
+        for t in 1:period
             push!(active_cuts_data, Dict(
                 :time => iter_limit,
                 :stage => t,
@@ -303,11 +315,85 @@ end
 end
 
 function run_active_toy(seed_list, parallel, iter_max_list, shift_function_list, discount_factor_list, refine_scheme_list, iter_list)
-    combos = [("results_toy/$(RVSDDP.method_label(shift_function, refine_scheme))_parallel_$(parallel)/$(discount_factor)/seed_$(seed)_iter_$(iter_max)", iter_list, discount_factor) for seed in seed_list for iter_max in iter_max_list for shift_function in shift_function_list for discount_factor in discount_factor_list for refine_scheme in refine_scheme_list]
+    combos = [(results_folder(seed, parallel, iter_max, shift_function, discount_factor, refine_scheme), iter_list, discount_factor) for seed in seed_list for iter_max in iter_max_list for shift_function in shift_function_list for discount_factor in discount_factor_list for refine_scheme in refine_scheme_list]
 
     results = pmap(combos) do (folder, iter, discount_factor)
         active_job_toy(folder, iter, discount_factor)
         release_memory()
     end
     return 
+end
+
+# ---------------------------------------------------------------------------
+# Cout exact des politiques et V* exacte (etapes 5 et 6)
+# ---------------------------------------------------------------------------
+# Les calculs exacts sont dans toy_exact.jl, partage avec notebook_toy_beta.ipynb
+# qui explique la methode et la verifie. Ils supposent les donnees de
+# `subproblem_builder` : `exact_cost_job` et `run_v_star` le controlent contre
+# le solveur.
+@everywhere include($(joinpath(@__DIR__, "toy_exact.jl")))
+
+@everywhere toy_model(discount_factor) = RVSDDP.PolicyGraph(
+    subproblem_builder,
+    graph;
+    sense = :Min,
+    lower_bound = 0.0,
+    optimizer = optimizer,
+    discount_factor = discount_factor,
+)
+
+# Ecrit `cost_exact.csv` dans `folder` : le cout exact J(x0) de la politique
+# apres k iterations, pour k = 0 (borne inferieure seule, politique myope) a la
+# derniere iteration du run. Garde-fou : a la derniere iteration, le solveur
+# doit trouver, en chaque etat atteint et pour chaque apport, le meme etat
+# suivant et le meme objectif que `policy_cost`.
+@everywhere function exact_cost_job(folder, discount_factor; check = true, tol = 1e-6)
+    cuts = saved_cuts(folder)
+    iter_max = maximum(cut.iteration for cut in cuts)
+    costs = Float64[]
+    evaluation = nothing
+    for k in 0:iter_max
+        evaluation = policy_cost(approximation_after(cuts, k), discount_factor)
+        push!(costs, evaluation.cost)
+    end
+    if check
+        model = toy_model(discount_factor)
+        RVSDDP._add_cuts_iter(model, iter_max, folder)
+        gaps = policy_gaps(model, evaluation)
+        if gaps.state > tol * (1 + TOY_X_MAX) || gaps.objective > tol
+            error("$(folder), iteration $(iter_max): the exact evaluation disagrees with the solver ",
+                  "(next state gap $(gaps.state), relative objective gap $(gaps.objective)).")
+        end
+    end
+    CSV.write(joinpath(folder, "cost_exact.csv"), DataFrame(iteration = 0:iter_max, cost_exact = costs))
+    return
+end
+
+function run_exact_cost(seed_list, parallel, iter_max_list, shift_function_list, discount_factor_list, refine_scheme_list)
+    combos = [(results_folder(seed, parallel, iter_max, shift_function, discount_factor, refine_scheme), discount_factor) for seed in seed_list for iter_max in iter_max_list for shift_function in shift_function_list for discount_factor in discount_factor_list for refine_scheme in refine_scheme_list]
+
+    pmap(combos) do (folder, discount_factor)
+        exact_cost_job(folder, discount_factor)
+        release_memory()
+    end
+    return
+end
+
+# Ecrit `results_toy/v_star/v_star_<beta>.csv` : V*(x) pour x = 0, 1, ..., 250.
+# Erreur si le certificat de `toy_bellman_residuals` (bornes de MacQueen)
+# garantit moins que `tol` (relatif) sur V*.
+function run_v_star(discount_factor_list; tol = 1e-6)
+    folder = joinpath(RESULTS_DIR, "v_star")
+    mkpath(folder)
+    for discount_factor in discount_factor_list
+        sol = toy_v_star(discount_factor)
+        a, b = extrema(toy_bellman_residuals(toy_model(discount_factor), sol.xs, sol.v))
+        error_bound = max(abs(a), abs(b)) / (1 - discount_factor)
+        println("beta = $(discount_factor): V*(x0) = $(sol.v[findfirst(==(TOY_X0), sol.xs)]), |V - V*| <= $(error_bound)")
+        if error_bound > tol * (1 + maximum(abs, sol.v))
+            error("beta = $(discount_factor): the certificate only gives |V - V*| <= $(error_bound).")
+        end
+        CSV.write(joinpath(folder, "v_star_$(discount_factor).csv"), DataFrame(x = Int.(sol.xs), v_star = sol.v))
+    end
+    return
 end
